@@ -3323,7 +3323,7 @@ body {
     const NETLIFY_API = '/.netlify/functions/checkin';
 
     let locationData = null;
-    let capturedImage = null;
+    let hasCapturedPhoto = false;
     let cameraStream = null;
     let isSubmitting = false;
     let currentCheckinId = null;
@@ -3528,7 +3528,7 @@ body {
       ctx.drawImage(video, 0, 0, width, height);
       ctx.restore();
 
-      capturedImage = canvas.toDataURL('image/jpeg', .78);
+      hasCapturedPhoto = true;
 
       video.style.display = 'none';
 
@@ -3538,7 +3538,7 @@ body {
       placeholder.innerHTML = `
         <div class="camera-symbol">✓</div>
         <strong>ĐÃ CHỤP ẢNH</strong>
-        <span>Ảnh đã được ghi nhận</span>
+        <span>Ảnh chỉ dùng trong bước chụp</span>
       `;
 
       document.getElementById('captureBtn').textContent = '↻ Chụp lại';
@@ -3687,7 +3687,7 @@ body {
 
       // [GHI CHÚ] Checkbox "Đi khảo sát" KHÔNG tham gia điều kiện này
       // vì không bắt buộc - chỉ vị trí + ảnh + cảm xúc quyết định nút gửi.
-      const ready = locationData && capturedImage && emotion && reasonReady;
+      const ready = locationData && hasCapturedPhoto && emotion && reasonReady;
 
       document.getElementById('submitBtn').disabled = !ready;
     }
@@ -3711,7 +3711,7 @@ body {
         return;
       }
 
-      if (!capturedImage) {
+      if (!hasCapturedPhoto) {
         showModal('Thiếu ảnh', 'Vui lòng chụp ảnh check-in.', false);
         return;
       }
@@ -3757,7 +3757,6 @@ body {
           latitude: locationData.latitude,
           longitude: locationData.longitude,
           accuracy: locationData.accuracy,
-          imageBase64: capturedImage,
           emotion,
           emotionReason: emotion === 'Chưa tốt lắm' ? emotionReason : '',
           diKhaoSat: isSurveyTrip
