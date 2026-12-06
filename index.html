@@ -20,7 +20,7 @@
   <!-- Google Font -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
 
 <!-- =====================================================
      ECORP ICONS / FAVICON / MOBILE APP
@@ -109,7 +109,7 @@
       min-height: 100%;
 
       font-family:
-        'Roboto',
+        'Inter',
         Arial,
         sans-serif;
 
@@ -137,6 +137,13 @@
 
     body {
       overflow-x: hidden;
+    }
+
+    button,
+    input,
+    select,
+    textarea {
+      font-family: inherit;
     }
 
 
@@ -2893,7 +2900,7 @@ body {
           id="locationBtn"
           class="primary-btn"
           onclick="getLocation()"
-        > <span style="font-family: 'Roboto' !important; ">
+        > <span>
           📍 &nbsp; XÁC NHẬN VỊ TRÍ </span>
         </button>
 
@@ -2986,7 +2993,7 @@ body {
             class="secondary-btn"
             onclick="startCamera()"
           >
-            <span style="font-family: 'Roboto' !important;">📷 Mở camera</span>
+            <span>📷 Mở camera</span>
           </button>
 
 
@@ -2996,7 +3003,7 @@ body {
             onclick="capturePhoto()"
             disabled
           >
-            <span style="font-family: 'Roboto' !important;"> Chụp ảnh </span>
+            <span> Chụp ảnh </span>
           </button>
 
         </div>
