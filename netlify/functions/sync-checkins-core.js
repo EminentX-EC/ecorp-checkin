@@ -16,87 +16,49 @@
  */
 
 const SHEET_NAME = 'CHECKIN';
-const CHECKPOINT_CREATED_AT = 'checkins_google_sheet_last_created_at';
-const CHECKPOINT_ID = 'checkins_google_sheet_last_id';
+const { randomUUID } = require('node:crypto');
+const { supabaseRequest } = require('../lib/supabase');
 const BATCH_SIZE = 500;
 
 async function syncCheckins() {
-  const sheetId = requiredEnv('GOOGLE_SHEET_ID');
-  const serviceAccount = parseServiceAccount();
-  const accessToken = await getGoogleAccessToken(serviceAccount);
-
-  const checkpoint = await getCheckpoint();
-  const rows = await readNewCheckins(checkpoint);
-
-  if (!rows.length) {
-    return {
-      success: true,
-      message: 'Không có check-in mới để đồng bộ.',
-      found: 0,
-      appended: 0,
-      checkpoint
-    };
-  }
-
-  const values = rows.map(toSheetRow);
-  await appendToSheet(accessToken, sheetId, values);
-
-  const last = rows[rows.length - 1];
-  await updateCheckpoint(last.created_at, last.id);
-
-  return {
-    success: true,
-    message: 'Đồng bộ check-in thành công.',
-    found: rows.length,
-    appended: values.length,
-    previousCheckpoint: checkpoint,
-    newCheckpoint: {
-      created_at: last.created_at,
-      id: last.id
-    },
-    hasMore: rows.length >= BATCH_SIZE
-  };
-}
-
-async function readNewCheckins(checkpoint) {
-  const lastCreatedAt = String(checkpoint.created_at || '1970-01-01T00:00:00.000Z');
-  const lastId = String(checkpoint.id || '').trim();
-
-  const select = [
-    'id',
-    'checkin_id',
-    'email',
-    'timestamp',
-    'latitude',
-    'longitude',
-    'accuracy',
-    'photo_path',
-    'emotion',
-    'emotion_reason',
-    'survey',
-    'created_at'
-  ].join(',');
-
-  let filter;
-  if (!lastId) {
-    filter = `created_at=gt.${lastCreatedAt}`;
-  } else {
-    filter = `or=(created_at.gt.${lastCreatedAt},and(created_at.eq.${lastCreatedAt},id.gt.${lastId}))`;
-  }
-
-  // Construct the PostgREST filter explicitly.
-  const query = new URLSearchParams({
-    select,
-    order: 'created_at.asc,id.asc',
-    limit: String(BATCH_SIZE)
+  const token = randomUUID();
+  const claimed = await supabaseRequest('/rest/v1/rpc/claim_checkin_sync', {
+    method: 'POST',
+    body: JSON.stringify({ lock_token: token })
   });
+  if (!claimed) return { success: true, skipped: true };
 
-  const filterUrl = lastId
-    ? `or=(created_at.gt.${encodeURIComponent(lastCreatedAt)},and(created_at.eq.${encodeURIComponent(lastCreatedAt)},id.gt.${encodeURIComponent(lastId)}))`
-    : `created_at=gt.${encodeURIComponent(lastCreatedAt)}`;
+  try {
+    const query = new URLSearchParams({
+      sheet_synced_at: 'is.null',
+      select: 'id,checkin_id,email,timestamp,latitude,longitude,accuracy,emotion,emotion_reason,survey',
+      order: 'created_at.asc,id.asc',
+      limit: String(BATCH_SIZE)
+    });
+    const rows = await supabaseRequest('/rest/v1/checkins?' + query);
+    if (!rows.length) return { success: true, appended: 0 };
 
-  const data = await supabaseRequest(`/rest/v1/checkins?${query.toString()}&${filterUrl}`);
-  return Array.isArray(data) ? data : [];
+    const sheetId = requiredEnv('GOOGLE_SHEET_ID');
+    const accessToken = await getGoogleAccessToken(parseServiceAccount());
+    const { startRow, existingIds } = await readSheetPosition(accessToken, sheetId);
+    const pending = rows.filter(row => !existingIds.has(row.checkin_id));
+    await appendToSheet(accessToken, sheetId, pending.map(toSheetRow), startRow);
+
+    const ids = rows.map(row => row.id);
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const batch = ids.slice(offset, offset + 100);
+      const filter = new URLSearchParams({ id: 'in.(' + batch.join(',') + ')' });
+      await supabaseRequest('/rest/v1/checkins?' + filter, {
+        method: 'PATCH',
+        body: JSON.stringify({ sheet_synced_at: new Date().toISOString() })
+      });
+    }
+    return { success: true, appended: pending.length, alreadyPresent: rows.length - pending.length };
+  } finally {
+    await supabaseRequest('/rest/v1/checkin_sync_lock?name=eq.sheets&token=eq.' + token, {
+      method: 'DELETE'
+    });
+  }
 }
 
 function toSheetRow(row) {
@@ -106,9 +68,9 @@ function toSheetRow(row) {
     row.latitude ?? '',
     row.longitude ?? '',
     row.accuracy ?? '',
-    publicPhotoUrl(row.photo_path),
+    '',
     row.emotion ?? '',
-    row.emotion_reason ?? '',
+    row.emotion_reason ? "'" + row.emotion_reason : '',
     row.survey === true ? 'x' : '',
     row.checkin_id ?? ''
   ];
@@ -135,20 +97,9 @@ function formatVietnamDateTime(value) {
   return `${map.day}/${map.month}/${map.year} ${map.hour}:${map.minute}:${map.second}`;
 }
 
-function publicPhotoUrl(photoPath) {
-  if (!photoPath) return '';
-  const baseUrl = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
-  return `${baseUrl}/storage/v1/object/public/checkin-photos/${String(photoPath).split('/').map(encodeURIComponent).join('/')}`;
-}
-
-async function appendToSheet(accessToken, sheetId, values) {
-  if (!values.length) return null;
-
-  // IMPORTANT:
-  // Do NOT use values.append + INSERT_ROWS here.
-  // The production CHECKIN sheet has formulas/ARRAYFORMULA in columns K+.
-  // We only write A:J into existing/new rows without inserting rows.
-  const startRow = await findNextWriteRow(accessToken, sheetId);
+async function appendToSheet(accessToken, sheetId, values, startRow) {
+  if (!values.length) return;
+  // Write only A:J so the existing formulas in K and later columns stay in place.
   const endRow = startRow + values.length - 1;
   const range = `${SHEET_NAME}!A${startRow}:J${endRow}`;
 
@@ -162,6 +113,7 @@ async function appendToSheet(accessToken, sheetId, values) {
 
   const response = await fetch(url, {
     method: 'PUT',
+    signal: AbortSignal.timeout(8000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json'
@@ -186,6 +138,7 @@ async function ensureSheetRows(accessToken, sheetId, requiredRow) {
 
   const metaResponse = await fetch(metaUrl, {
     method: 'GET',
+    signal: AbortSignal.timeout(8000),
     headers: {
       Authorization: `Bearer ${accessToken}`
     }
@@ -214,6 +167,7 @@ async function ensureSheetRows(accessToken, sheetId, requiredRow) {
 
   const response = await fetch(batchUrl, {
     method: 'POST',
+    signal: AbortSignal.timeout(8000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json'
@@ -235,91 +189,23 @@ async function ensureSheetRows(accessToken, sheetId, requiredRow) {
   }
 }
 
-async function findNextWriteRow(accessToken, sheetId) {
-  // Read only column A. This does not modify the sheet and lets us find
-  // the first row after the existing CHECKIN data without inserting rows.
-  const range = `${SHEET_NAME}!A:A`;
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}?majorDimension=COLUMNS`;
-
+async function readSheetPosition(accessToken, sheetId) {
+  const ranges = new URLSearchParams({ majorDimension: 'COLUMNS' });
+  ranges.append('ranges', SHEET_NAME + '!A:A');
+  ranges.append('ranges', SHEET_NAME + '!J:J');
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchGet?${ranges}`;
   const response = await fetch(url, {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`
-    }
+    headers: { Authorization: 'Bearer ' + accessToken },
+    signal: AbortSignal.timeout(8000)
   });
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(`Google Sheets lỗi khi đọc CHECKIN: ${data.error?.message || 'không đọc được dữ liệu'}`);
-  }
-
-  const columnA = Array.isArray(data.values?.[0]) ? data.values[0] : [];
-
-  // Row 1 is the header. The next row after the last non-empty Timestamp
-  // is the write target. No row is inserted, so K+ remains untouched.
-  let lastNonEmptyRow = 1;
-  for (let i = columnA.length - 1; i >= 1; i--) {
-    if (String(columnA[i] ?? '').trim() !== '') {
-      lastNonEmptyRow = i + 1;
-      break;
-    }
-  }
-
-  return lastNonEmptyRow + 1;
-}
-
-async function getCheckpoint() {
-  const keys = `${CHECKPOINT_CREATED_AT},${CHECKPOINT_ID}`;
-  const data = await supabaseRequest(
-    `/rest/v1/sync_state?key=in.(${encodeURIComponent(keys)})&select=key,value`
-  );
-
-  const map = Object.fromEntries((Array.isArray(data) ? data : []).map(row => [row.key, row.value]));
+  if (!response.ok) throw new Error('Google Sheets HTTP ' + response.status);
+  const { valueRanges } = await response.json();
+  const timestamps = valueRanges[0]?.values?.[0] || [];
+  const ids = valueRanges[1]?.values?.[0] || [];
   return {
-    created_at: map[CHECKPOINT_CREATED_AT] || '1970-01-01T00:00:00.000Z',
-    id: map[CHECKPOINT_ID] || ''
+    startRow: Math.max(1, timestamps.length, ids.length) + 1,
+    existingIds: new Set(ids.slice(1).map(id => String(id).trim().toLowerCase()))
   };
-}
-
-async function updateCheckpoint(createdAt, id) {
-  const now = new Date().toISOString();
-
-  await supabaseRequest('/rest/v1/sync_state?on_conflict=key', {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify([
-      { key: CHECKPOINT_CREATED_AT, value: createdAt, updated_at: now },
-      { key: CHECKPOINT_ID, value: id, updated_at: now }
-    ])
-  });
-}
-
-async function supabaseRequest(path, options = {}) {
-  const baseUrl = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
-  const secretKey = String(process.env.SUPABASE_SECRET_KEY || '').trim();
-
-  if (!baseUrl) throw new Error('Thiếu SUPABASE_URL.');
-  if (!secretKey) throw new Error('Thiếu SUPABASE_SECRET_KEY.');
-
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      apikey: secretKey,
-      Authorization: `Bearer ${secretKey}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {})
-    }
-  });
-
-  const text = await response.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) {}
-
-  if (!response.ok) {
-    throw new Error(`Supabase lỗi ${response.status}: ${data?.message || data?.hint || text || 'unknown error'}`);
-  }
-
-  return data;
 }
 
 function parseServiceAccount() {
@@ -357,6 +243,7 @@ async function getGoogleAccessToken(account) {
 
   const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(8000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
