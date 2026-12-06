@@ -1,40 +1,33 @@
-ECORP CHECK-IN QUA GOOGLE SHEET
+ECORP CHECK-IN · NETLIFY + SUPABASE
 
-Netlify phục vụ giao diện. Nhân viên đăng nhập bằng Google Identity Services.
-Netlify chuyển ID token và yêu cầu điểm danh đến Web App Google Apps Script.
-Apps Script xác thực token, tra email trong tab NHÂN VIÊN, lưu ảnh vào Drive
-và ghi điểm danh vào tab CHECKIN.
+Netlify xác thực Google ID token, kiểm tra nhân viên trong Supabase rồi ghi
+điểm danh. Ảnh chỉ hiển thị trong form trên thiết bị và không được tải lên.
 
-Chuẩn bị trước khi triển khai
+Cấu hình Netlify Functions
 
-1. Dùng Google OAuth Client ID loại Web application. Trong Authorized JavaScript
-   origins của OAuth client, xác nhận đã có cả https://ec-checkin.netlify.app
-   và https://checkin.ecorp.edu.vn. Thêm origin riêng nếu thử trên deploy preview.
-2. Trong Netlify, giữ GOOGLE_CLIENT_ID hiện có và xác nhận biến này có hiệu
-   lực cho Functions trong Production. Thêm APPS_SCRIPT_URL trong cùng scope
-   và context, dùng URL Web App đã cung cấp, kết thúc bằng /exec.
-3. Xác nhận deployment /exec đang chạy mã Apps Script có doPost, hỗ trợ
-   getCurrentUser và submitCheckin. Web App cần chạy dưới danh tính người triển
-   khai và chấp nhận request từ Netlify mà không yêu cầu phiên Google trong
-   trình duyệt. API của Apps Script kiểm tra Google ID token trong mỗi request.
-4. CONFIG.NETLIFY_CONFIG_URL trong Apps Script phải trỏ đến endpoint
-   /.netlify/functions/checkin?config=1 cung cấp cùng GOOGLE_CLIENT_ID.
-   Nếu đổi Client ID thì chạy clearGoogleClientIdCache() trong Apps Script.
-5. Xác nhận tab CHECKIN dùng cột I cho Đi khảo sát và J cho CheckinId.
-   Quyền điểm danh dựa vào email trong cột E của tab NHÂN VIÊN. Nếu vừa sửa
-   danh sách, dùng clearEmployeeCache(email) hoặc clearAllEmployeeCache()
-   trong Apps Script để áp dụng thay đổi ngay.
-6. Sau khi deploy, đăng nhập bằng email nhân viên, chụp ảnh và điểm danh.
-   Xác nhận CHECKIN có một dòng mới với ảnh Drive, GPS, cảm xúc và cột Đi khảo
-   sát đúng. Thử email ngoài danh sách để kiểm tra quyền truy cập.
+- GOOGLE_CLIENT_ID dùng cho Google Identity Services.
+- SUPABASE_URL là https://rblmnphkwqgmjpfoyfzb.supabase.co.
+- SUPABASE_SECRET_KEY là secret key của project mới.
+- GOOGLE_SHEET_ID và GOOGLE_SERVICE_ACCOUNT_JSON dùng cho Google Sheets API.
+  Service account cần quyền Chỉnh sửa trên bảng đích.
+- ENABLE_SUPABASE_SYNC=true bật đồng bộ nhân viên và điểm danh.
+- SYNC_SECRET bảo vệ hai endpoint chạy đồng bộ thủ công. Gửi khóa qua header
+  X-Sync-Secret khi POST tới sync-employees-manual hoặc sync-checkins-manual.
 
-Chuyển đổi và khôi phục
+Các file SQL trong supabase/migrations cấu hình project mới. Hai migration
+đã được áp dụng cho project rblmnphkwqgmjpfoyfzb. Tab NHÂN VIÊN là nguồn danh
+sách nhân viên. Lịch cập nhật danh sách chạy lúc 06:00 giờ Việt Nam mỗi ngày.
+Lịch đồng bộ lượt điểm danh chạy mỗi 5 phút trên bản production đã publish.
+Tab CHECKIN chỉ nhận dữ liệu ở A:J, với F trống và J là CheckinId.
 
-Trước khi chuyển production, kiểm tra các bản ghi Supabase còn chờ đồng bộ
-đã vào CHECKIN. Bản này bỏ lịch đồng bộ điểm danh mỗi 5 phút và lịch đồng bộ nhân viên
-hằng ngày. Các hàm đồng bộ cũ mặc định tắt. ENABLE_SUPABASE_SYNC=true chỉ bật lại endpoint đồng bộ, không tự
-khôi phục lịch.
+Kiểm tra trước khi chuyển site chính
 
-Để quay lại Supabase, có thể publish lại bản Netlify trước thay đổi này nếu
-cấu hình Supabase cũ vẫn còn. Các lượt phát sinh trong thời gian dùng Apps
-Script nằm trong CHECKIN và ảnh nằm trong Drive.
+1. Dùng môi trường thử với dữ liệu thử và bảng đích riêng. Thêm origin preview
+   vào OAuth client nếu dùng Google Sign-In trên preview.
+2. Kiểm tra tài khoản hợp lệ và tài khoản ngoài danh sách. Gửi một lượt và
+   gửi lại cùng CheckinId. Xác nhận Supabase lưu đúng một bản ghi.
+3. Chạy đồng bộ thủ công. Xác nhận CHECKIN có một dòng, F trống, và chạy lại
+   không sinh thêm dòng. Kiểm tra các công thức từ K trở đi.
+4. Cấu hình biến Production và publish khi bản thử đã đạt. Giữ lại cấu hình
+   APPS_SCRIPT_URL để có thể publish lại bản Netlify cũ nếu cần khôi phục.
+   Lịch sử CHECKIN cũ tiếp tục nằm trong Google Sheets.

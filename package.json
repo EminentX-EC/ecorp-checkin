@@ -1,5 +1,8 @@
 {
   "name": "ecorp-checkin",
   "private": true,
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "dependencies": {
+    "google-auth-library": "^10.9.1"
+  }
 }
